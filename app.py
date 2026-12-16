@@ -77,6 +77,9 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     tr = pd.concat([h - l, (h - prev_c).abs(), (l - prev_c).abs()], axis=1).max(axis=1)
     d["ATR"] = tr.ewm(alpha=1 / 14, adjust=False).mean()
     d["VOL20"] = d["Volume"].rolling(20).mean()
+    sd = c.rolling(20).std(ddof=0)
+    d["BBU"] = d["SMA20"] + 2 * sd
+    d["BBL"] = d["SMA20"] - 2 * sd
     return d
 
 
@@ -273,6 +276,12 @@ CSS = """
 .pick-s { opacity: .8; font-size: 14px; margin: 4px 0 10px; }
 .code { direction: ltr; unicode-bidi: isolate; font-weight: 400; opacity: .75; }
 .mid-t { color: #b7791f; }
+.key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; opacity: .85; margin: -6px 0 4px; }
+.key i { display: inline-block; width: 14px; height: 10px; border-radius: 2px; margin-left: 5px; vertical-align: middle; }
+.read { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.read div { border-radius: 10px; padding: 10px 14px; border: 1px solid rgba(128,128,128,.2); border-right: 4px solid var(--c); }
+.read b { display: block; } .read p { margin: 2px 0 0; }
+.r-g { --c: #0a7d4f; } .r-b { --c: #b42318; } .r-m { --c: #e3a008; }
 .reason { font-family: 'Tajawal', sans-serif !important; }
 .stApp h1 { font-size: clamp(30px, 7vw, 42px); line-height: 1.1; }
 .stApp { direction: rtl; }
@@ -324,43 +333,253 @@ def load(symbol: str):
     return df, meta
 
 
-def chart(a: dict, cur: str):
+LAYERS = ["المتوسطات", "بولنجر", "الدعم والمقاومة", "خطة الصفقة", "الإشارات"]
+
+
+def chart(a: dict, cur: str, layers=None, saudi=False):
+    """شارت كامل: شموع + متوسطات + بولنجر + دعوم ومقاومات + خطة + إشارات + حجم + RSI + MACD."""
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
 
+    layers = LAYERS if layers is None else layers
+    G, R, B, AMB, PUR = "#0a7d4f", "#b42318", "#1f6feb", "#e3a008", "#8250df"
     d = a["d"].tail(130)
-    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, row_heights=[0.62, 0.16, 0.22],
-                        vertical_spacing=0.03)
-    fig.add_trace(go.Candlestick(x=d.index, open=d["Open"], high=d["High"], low=d["Low"],
-                                 close=d["Close"], name="السعر",
-                                 increasing_line_color="#0a7d4f", decreasing_line_color="#b42318"),
-                  row=1, col=1)
-    for col, color in (("SMA20", "#1f6feb"), ("SMA50", "#e3a008"), ("SMA200", "#8250df")):
-        if d[col].notna().any():
-            fig.add_trace(go.Scatter(x=d.index, y=d[col], name=col.replace("SMA", "متوسط "),
-                                     line=dict(color=color, width=1.4)), row=1, col=1)
-    if a["tone"] == "bad":  # بدون خطة: نعرض أقرب مقاومة ودعم فقط
-        lines = ([("مقاومة", a["resists"][0], "#e3a008", "dash")] if a["resists"] else []) + \
-                ([("دعم", a["supports"][0], "#8250df", "dash")] if a["supports"] else [])
-    else:
-        lines = [("دخول", a["entry"], "#1f6feb", "dash"), ("وقف", a["stop"], "#b42318", "dot"),
-                 ("هدف 1", a["t1"], "#0a7d4f", "dash"), ("هدف 2", a["t2"], "#0a7d4f", "dot")]
-    for name, y, color, dash in lines:
-        fig.add_hline(y=y, line=dict(color=color, dash=dash, width=1.3), row=1, col=1,
-                      annotation_text=f"{name} {fmt(y)}", annotation_position="top left",
-                      annotation_font_color=color)
-    colors = np.where(d["Close"] >= d["Open"], "#0a7d4f", "#b42318")
-    fig.add_trace(go.Bar(x=d.index, y=d["Volume"], marker_color=colors, name="الحجم",
-                         showlegend=False), row=2, col=1)
-    fig.add_trace(go.Scatter(x=d.index, y=d["RSI"], name="RSI", line=dict(color="#8250df")),
+    x = d.index
+    show_plan = "خطة الصفقة" in layers and a["tone"] != "bad"
+    fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.035,
+                        row_heights=[0.56, 0.12, 0.15, 0.17],
+                        subplot_titles=("", "الحجم", f"RSI 14 = {a['rsi']:.0f}", "MACD"))
+    fig.for_each_annotation(lambda an: an.update(font=dict(size=12)))
+
+    # بولنجر
+    if "بولنجر" in layers:
+        fig.add_trace(go.Scatter(x=x, y=d["BBU"], line=dict(color="rgba(128,128,128,.7)", width=1, dash="dot"),
+                                 name="بولنجر العلوي", hoverinfo="skip", showlegend=False), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x, y=d["BBL"], line=dict(color="rgba(128,128,128,.7)", width=1, dash="dot"),
+                                 fill="tonexty", fillcolor="rgba(128,128,128,.10)", name="نطاق بولنجر",
+                                 hoverinfo="skip"), row=1, col=1)
+
+    # الشموع
+    fig.add_trace(go.Candlestick(x=x, open=d["Open"], high=d["High"], low=d["Low"], close=d["Close"],
+                                 name="السعر", increasing_line_color=G, decreasing_line_color=R), row=1, col=1)
+
+    # المتوسطات
+    if "المتوسطات" in layers:
+        for col, color in (("SMA20", B), ("SMA50", AMB), ("SMA200", PUR)):
+            if d[col].notna().any():
+                fig.add_trace(go.Scatter(x=x, y=d[col], name=col.replace("SMA", "متوسط "),
+                                         line=dict(color=color, width=1.6)), row=1, col=1)
+
+    # نطاق المحور: الشموع + البولنجر + الخطة (بدون ما يتمدد على متوسط 200 البعيد)
+    hi, lo = float(d["High"].max()), float(d["Low"].min())
+    if "بولنجر" in layers:
+        hi, lo = max(hi, float(d["BBU"].max())), min(lo, float(d["BBL"].min()))
+    if show_plan:
+        hi, lo = max(hi, a["t2"]), min(lo, a["stop"])
+    pad = (hi - lo) * 0.05
+    hi, lo = hi + pad, lo - pad
+
+    # الدعوم والمقاومات
+    if "الدعم والمقاومة" in layers:
+        z = 0.25 * a["atr"]
+        zones = [(r, "rgba(255,111,89,.18)", "مقاومة", "#d9452f") for r in a["resists"]] + \
+                [(s_, "rgba(14,165,164,.18)", "دعم", "#0b8584") for s_ in a["supports"]]
+        last_lbl = None
+        for lv, fill, nm, col in sorted(zones, key=lambda t: -t[0]):
+            if not (lo < lv < hi):
+                continue
+            fig.add_hrect(y0=lv - z, y1=lv + z, fillcolor=fill, line_width=0, row=1, col=1)
+            if last_lbl is None or abs(last_lbl - lv) > (hi - lo) * 0.04:
+                fig.add_annotation(x=1, xref="x domain", y=lv + z, yref="y", text=f"<b>{nm} {fmt(lv)}</b>",
+                                   showarrow=False, xanchor="right", yanchor="bottom",
+                                   font=dict(color=col, size=11), bgcolor="rgba(255,255,255,.6)")
+                last_lbl = lv
+        if lo < a["hi52"] < hi and not any(abs(r - a["hi52"]) < 0.5 * a["atr"] for r in a["resists"]):
+            fig.add_hline(y=a["hi52"], line=dict(color="gray", dash="dot", width=1), row=1, col=1,
+                          annotation_text=f"قمة 52 أسبوع {fmt(a['hi52'])}", annotation_position="top",
+                          annotation_font_color="gray")
+
+    # خطة الصفقة: منطقة الربح والمخاطرة
+    if show_plan:
+        fig.add_hrect(y0=a["entry"], y1=a["t2"], fillcolor="rgba(10,125,79,.08)", line_width=0, row=1, col=1)
+        fig.add_hrect(y0=a["stop"], y1=a["entry"], fillcolor="rgba(192,57,43,.11)", line_width=0, row=1, col=1)
+        for name, y, color, dash in (("هدف 2", a["t2"], G, "dot"), ("هدف 1", a["t1"], G, "dash"),
+                                     ("دخول", a["entry"], B, "dash"), ("وقف", a["stop"], R, "dot")):
+            fig.add_hline(y=y, line=dict(color=color, dash=dash, width=1.4), row=1, col=1,
+                          annotation_text=f"<b>{name} {fmt(y)}</b>", annotation_position="top left",
+                          annotation_font_color=color)
+
+    # إشارات تقاطع المتوسطات
+    if "الإشارات" in layers:
+        s20, s50 = d["SMA20"], d["SMA50"]
+        up = (s20 > s50) & (s20.shift(1) <= s50.shift(1))
+        dn = (s20 < s50) & (s20.shift(1) >= s50.shift(1))
+        for mask, color, txt, pos in ((up, G, "تقاطع إيجابي", "bottom center"), (dn, R, "تقاطع سلبي", "top center")):
+            if mask.any():
+                fig.add_trace(go.Scatter(x=x[mask], y=s20[mask], mode="markers+text", text=[txt] * int(mask.sum()),
+                                         textposition=pos, textfont=dict(color=color, size=11),
+                                         marker=dict(symbol="circle-open", size=14, color=color, line=dict(width=2.5)),
+                                         name=txt, showlegend=False), row=1, col=1)
+
+    # آخر سعر
+    lc = float(d["Close"].iloc[-1])
+    fig.add_hline(y=lc, line=dict(color=G if a["chg1"] >= 0 else R, width=0.8), row=1, col=1,
+                  annotation_text=f"<b>{fmt(lc)}</b>", annotation_position="bottom right",
+                  annotation_font=dict(color="white"), annotation_bgcolor=G if a["chg1"] >= 0 else R)
+
+    # الحجم
+    vcol = np.where(d["Close"] >= d["Open"], "rgba(10,125,79,.55)", "rgba(180,35,24,.55)")
+    fig.add_trace(go.Bar(x=x, y=d["Volume"], marker_color=vcol, name="الحجم", showlegend=False), row=2, col=1)
+    fig.add_trace(go.Scatter(x=x, y=d["VOL20"], line=dict(color="gray", width=1.2), name="متوسط الحجم",
+                             showlegend=False), row=2, col=1)
+
+    # RSI
+    fig.add_hrect(y0=70, y1=100, fillcolor="rgba(192,57,43,.10)", line_width=0, row=3, col=1)
+    fig.add_hrect(y0=0, y1=30, fillcolor="rgba(10,125,79,.10)", line_width=0, row=3, col=1)
+    fig.add_hline(y=50, line=dict(color="gray", dash="dot", width=1), row=3, col=1)
+    fig.add_trace(go.Scatter(x=x, y=d["RSI"], name="RSI", line=dict(color=PUR, width=1.6), showlegend=False),
                   row=3, col=1)
-    for y in (30, 70):
-        fig.add_hline(y=y, line=dict(color="gray", dash="dot", width=1), row=3, col=1)
-    fig.update_layout(height=640, margin=dict(l=8, r=8, t=10, b=8), xaxis_rangeslider_visible=False,
-                      legend=dict(orientation="h", y=1.04, x=0), hovermode="x unified")
-    fig.update_yaxes(title_text=cur, row=1, col=1)
-    fig.update_yaxes(range=[0, 100], row=3, col=1)
+
+    # MACD
+    h = d["MACD_HIST"]
+    grow = h.abs() >= h.shift(1).abs()
+    hcol = [(("rgba(10,125,79,.8)" if g_ else "rgba(10,125,79,.35)") if v >= 0 else
+             ("rgba(180,35,24,.8)" if g_ else "rgba(180,35,24,.35)")) for v, g_ in zip(h, grow)]
+    fig.add_trace(go.Bar(x=x, y=h, marker_color=hcol, name="الهيستوجرام", showlegend=False), row=4, col=1)
+    fig.add_trace(go.Scatter(x=x, y=d["MACD"], name="MACD", line=dict(color=B, width=1.4), showlegend=False),
+                  row=4, col=1)
+    fig.add_trace(go.Scatter(x=x, y=d["MACD_SIG"], name="الإشارة", line=dict(color=AMB, width=1.4),
+                             showlegend=False), row=4, col=1)
+    if "الإشارات" in layers:
+        dm = d["MACD"] - d["MACD_SIG"]
+        mu, md = (dm > 0) & (dm.shift(1) <= 0), (dm < 0) & (dm.shift(1) >= 0)
+        for mask, sym, color, nm in ((mu, "triangle-up", G, "تقاطع MACD إيجابي"),
+                                     (md, "triangle-down", R, "تقاطع MACD سلبي")):
+            if mask.any():
+                fig.add_trace(go.Scatter(x=x[mask], y=d["MACD"][mask], mode="markers", name=nm, showlegend=False,
+                                         marker=dict(symbol=sym, size=10, color=color)), row=4, col=1)
+
+    weekend = ["fri", "sun"] if saudi else ["sat", "mon"]
+    fig.update_xaxes(rangebreaks=[dict(bounds=weekend)])
+    fig.update_layout(height=820, margin=dict(l=6, r=6, t=24, b=6), xaxis_rangeslider_visible=False,
+                      showlegend=False, hovermode="x unified",
+                      bargap=0.15)
+    fig.update_yaxes(range=[lo, hi], title_text=cur, row=1, col=1)
+    fig.update_yaxes(range=[0, 100], tickvals=[30, 50, 70], row=3, col=1)
     return fig
+
+
+def read_chart(a: dict) -> list:
+    """قراءة الشارت بالكلام: (العنوان، اللون g/b/m، النص)."""
+    d = a["d"]
+    i = len(d) - 1
+    c = float(d["Close"].iloc[i])
+    col = lambda k, j=i: float(d[k].iloc[j])
+    pd_ = lambda x_, y_: (x_ / y_ - 1) * 100
+    sg = lambda v: f"{v:+.1f}%"
+    out = []
+
+    s20, s50, s200 = col("SMA20"), col("SMA50"), col("SMA200")
+    sl = pd_(s50, col("SMA50", i - 10))
+    if c > s20 > s50:
+        t, x = "g", f"السعر فوق متوسط 20 ({fmt(s20)}) ومتوسط 20 فوق متوسط 50 ({fmt(s50)}) — ترتيب صاعد."
+    elif c < s20 < s50:
+        t, x = "b", f"السعر تحت متوسط 20 ({fmt(s20)}) ومتوسط 20 تحت متوسط 50 ({fmt(s50)}) — ترتيب هابط."
+    else:
+        t, x = "m", f"السعر بين المتوسطات (20: {fmt(s20)} • 50: {fmt(s50)}) — الاتجاه غير محسوم."
+    x += f" متوسط 50 {'يميل للصعود' if sl > .3 else 'يميل للنزول' if sl < -.3 else 'شبه أفقي'} ({sg(sl)} آخر 10 أيام)."
+    if not math.isnan(s200):
+        x += (f" والسعر فوق متوسط 200 ({fmt(s200)}) — الاتجاه العام صاعد." if c > s200
+              else f" والسعر تحت متوسط 200 ({fmt(s200)}) — الاتجاه العام هابط.")
+    out.append(("الاتجاه", t, x))
+
+    cr = None
+    for j in range(i, max(i - 60, 0), -1):
+        a1, a0 = col("SMA20", j) - col("SMA50", j), col("SMA20", j - 1) - col("SMA50", j - 1)
+        if a1 > 0 >= a0:
+            cr = ("u", i - j); break
+        if a1 < 0 <= a0:
+            cr = ("d", i - j); break
+    if cr:
+        when = f"قبل {cr[1]} يوم" if cr[1] else "اليوم"
+        out.append(("تقاطع المتوسطات", "g" if cr[0] == "u" else "b",
+                    f"متوسط 20 {'قطع متوسط 50 للأعلى' if cr[0] == 'u' else 'قطع متوسط 50 للأسفل'} {when} — "
+                    + ("إشارة إيجابية للزخم (الدائرة الخضراء على الشارت)." if cr[0] == "u"
+                       else "إشارة سلبية للزخم (الدائرة الحمراء على الشارت).")))
+    else:
+        out.append(("تقاطع المتوسطات", "m", "ما فيه تقاطع بين متوسط 20 و50 آخر 60 يوم — الاتجاه الحالي مستمر بدون إشارة جديدة."))
+
+    bw = (d["BBU"] - d["BBL"]) / d["SMA20"]
+    avg = float(bw.tail(120).mean())
+    up_, lw_ = col("BBU"), col("BBL")
+    pb = (c - lw_) / (up_ - lw_) if up_ > lw_ else 0.5
+    bx, bt = f"السعر عند {pb*100:.0f}% من نطاق بولنجر ({fmt(lw_)} – {fmt(up_)}). ", "g"
+    if pb > 1:
+        bt, bx = "m", bx + "أغلق فوق الحد العلوي — قوة شرائية، لكن التصحيح القريب محتمل."
+    elif pb > .8:
+        bt, bx = "m", bx + "قريب من الحد العلوي — زخم قوي، لا تطارد السعر."
+    elif pb < 0:
+        bt, bx = "b", bx + "أغلق تحت الحد السفلي — ضغط بيع قوي، والارتداد ممكن لكنه مخاطرة."
+    elif pb < .2:
+        bt, bx = "m", bx + "قريب من الحد السفلي — منطقة ارتداد محتملة إذا الاتجاه العام صاعد."
+    else:
+        bx += "في وسط النطاق — حركة طبيعية."
+    if float(bw.iloc[i]) < .75 * avg:
+        bx += " النطاق ضيق جداً (انضغاط) — غالباً تجي بعده حركة قوية، راقب اتجاه الخروج."
+    out.append(("نطاق بولنجر", bt, bx))
+
+    r, r5 = col("RSI"), col("RSI", i - 5)
+    rt = "b" if r > 70 else "m" if r < 30 else "g" if 45 <= r <= 65 else "m"
+    rs = ("تشبع شرائي — الأفضل انتظار تهدئة." if r > 70 else "تشبع بيعي — ارتداد محتمل لكن لا تستعجل." if r < 30
+          else "فوق 50 — المشترين مسيطرين." if r >= 50 else "تحت 50 — البائعين مسيطرين.")
+    out.append(("مؤشر RSI", rt, f"عند {r:.0f} ({'صاعد' if r >= r5 else 'نازل'} من {r5:.0f} قبل 5 أيام). {rs}"))
+
+    mc = None
+    for j in range(i, max(i - 30, 0), -1):
+        a1, a0 = col("MACD", j) - col("MACD_SIG", j), col("MACD", j - 1) - col("MACD_SIG", j - 1)
+        if a1 > 0 >= a0:
+            mc = ("u", i - j); break
+        if a1 < 0 <= a0:
+            mc = ("d", i - j); break
+    ab = col("MACD") > col("MACD_SIG")
+    gr = abs(col("MACD_HIST")) > abs(col("MACD_HIST", i - 1))
+    mtxt = f"{'فوق' if ab else 'تحت'} خط الإشارة و{'فوق' if col('MACD') > 0 else 'تحت'} الصفر"
+    if mc:
+        mtxt += f"، وآخر تقاطع {'إيجابي' if mc[0] == 'u' else 'سلبي'} {'قبل ' + str(mc[1]) + ' يوم' if mc[1] else 'اليوم'}"
+    mtxt += ". " + (("الزخم الإيجابي يقوى." if gr else "الزخم الإيجابي يضعف.") if ab
+                    else ("الزخم السلبي يقوى." if gr else "الزخم السلبي يضعف."))
+    out.append(("مؤشر MACD", "g" if ab else "b", mtxt))
+
+    vr = col("Volume") / col("VOL20") if col("VOL20") else 1
+    ud = c >= col("Close", i - 1)
+    vt = ("g" if ud else "b") if vr > 1.3 else "m"
+    vx = (" مع صعود — دخول سيولة يؤكد الحركة." if ud else " مع نزول — خروج سيولة، انتبه.") if vr > 1.3 else \
+         (" — تداول هادئ، الحركة بدون تأكيد." if vr < .7 else " — تداول طبيعي.")
+    out.append(("الحجم والسيولة", vt, f"حجم آخر يوم {vr:.1f}× متوسط 20 يوم{vx}"))
+
+    ns = a["supports"][0] if a["supports"] else None
+    nr = a["resists"][0] if a["resists"] else None
+    sx = (f"أقرب مقاومة {fmt(nr)} ({sg(pd_(nr, c))})" if nr else "السهم عند أعلى مستوياته — ما فيه مقاومة قريبة")
+    sx += (f"، وأقرب دعم {fmt(ns)} ({sg(pd_(ns, c))})" if ns else "، وما فيه دعم قريب")
+    sx += f". قمة 52 أسبوع {fmt(a['hi52'])} ({sg(pd_(a['hi52'], c))} عن السعر)."
+    out.append(("الدعم والمقاومة", "m", sx))
+
+    o, h, l = col("Open"), col("High"), col("Low")
+    bd, rg = abs(c - o), (h - l) or 1
+    uw, lw = h - max(o, c), min(o, c) - l
+    if bd < .1 * rg:
+        ct, cn = "m", "دوجي — تردد وتوازن بين المشترين والبائعين، انتظر شمعة تأكيد."
+    elif lw > 2 * bd and uw < bd:
+        ct, cn = "g", "مطرقة — رفض للنزول، إشارة ارتداد محتملة خاصة عند الدعم."
+    elif uw > 2 * bd and lw < bd:
+        ct, cn = "b", "شهاب — رفض للصعود، إشارة ضعف محتملة خاصة عند المقاومة."
+    elif bd > 1.2 * a["atr"]:
+        ct = "g" if c > o else "b"
+        cn = "شمعة صاعدة قوية — سيطرة واضحة للمشترين." if c > o else "شمعة هابطة قوية — سيطرة واضحة للبائعين."
+    else:
+        ct, cn = "m", ("شمعة صاعدة عادية." if c > o else "شمعة هابطة عادية.")
+    out.append(("شمعة آخر يوم", ct, cn))
+    return out
 
 
 SAUDI_SCAN = [
@@ -480,7 +699,10 @@ def single():
             risk_pct = st.slider("أقصى خسارة من رأس المال في الصفقة الواحدة %", 0.25, 5.0, 1.0, 0.25)
         go_btn = st.form_submit_button("حلّل السهم", width="stretch", type="primary")
 
-    if not go_btn or not raw.strip():
+    if go_btn and raw.strip():
+        st.session_state["last_symbol"] = raw.strip()
+    raw = st.session_state.get("last_symbol", "")
+    if not raw:
         st.info("التحليل يناسب المضاربة السريعة (من أيام إلى أسابيع) على الإطار اليومي.")
         return
 
@@ -566,8 +788,25 @@ def single():
  <div class="card"><small>الخسارة لو ضرب الوقف ({cur_ar})</small><b class="minus">{fmt(loss, 0)}</b></div>
 </div>''', unsafe_allow_html=True)
 
-    st.markdown("#### الرسم البياني")
-    st.plotly_chart(chart(a, cur_ar), width="stretch", config={"displayModeBar": False})
+    st.markdown("#### تحليل الشارت")
+    layers = st.pills("طبقات الشارت", LAYERS, selection_mode="multi", default=LAYERS,
+                      key="layers", label_visibility="collapsed")
+    st.plotly_chart(chart(a, cur_ar, layers or [], saudi), width="stretch",
+                    config={"displayModeBar": False, "scrollZoom": False})
+    key = [("#1f6feb", "متوسط 20"), ("#e3a008", "متوسط 50"), ("#8250df", "متوسط 200"),
+           ("rgba(128,128,128,.35)", "نطاق بولنجر"), ("rgba(255,111,89,.5)", "مقاومة"), ("rgba(14,165,164,.5)", "دعم")]
+    if a["tone"] != "bad":
+        key += [("rgba(10,125,79,.4)", "منطقة الربح"), ("rgba(192,57,43,.4)", "منطقة المخاطرة")]
+    st.markdown('<div class="key">' + "".join(f'<span><i style="background:{c}"></i>{t}</span>' for c, t in key)
+                + "</div>", unsafe_allow_html=True)
+    st.caption("الدوائر = تقاطع متوسط 20 مع 50 • المثلثات = تقاطع MACD مع خط الإشارة • "
+               "RSI فوق 70 تشبع شرائي وتحت 30 تشبع بيعي • المس الشارت لتفاصيل أي يوم، "
+               "واضغط الأزرار فوقه لإخفاء أو إظهار الطبقات")
+
+    st.markdown("#### قراءة الشارت")
+    st.markdown('<div class="read">' + "".join(
+        f'<div class="r-{t}"><b>{h}</b><p>{x}</p></div>' for h, t, x in read_chart(a)) + "</div>",
+        unsafe_allow_html=True)
 
     st.markdown("#### أسباب التقييم")
     html = "".join(
